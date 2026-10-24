@@ -8,9 +8,11 @@ main = do
     putStr "$ "
     hFlush stdout
 
-    cmd <- getLine
+    userInput <- getLine
+    let cmd = words userInput
     case cmd of
-        "exit" -> pure ()
-        _      -> putStrLn $ cmd <> ": command not found"
+        "exit":_    -> pure ()
+        "echo":rest -> putStrLn $ unwords rest
+        _           -> putStrLn $ userInput <> ": command not found"
 
-    when (cmd /= "exit") main
+    when (userInput /= "exit") main
