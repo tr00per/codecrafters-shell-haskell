@@ -1,10 +1,12 @@
 module Main (main) where
 
 import Control.Monad (when, void)
+import Data.Char (isSpace)
+import Data.List (unfoldr, stripPrefix)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
+import System.Exit (ExitCode)
 import System.IO (hFlush, stdout)
 import System.Process (proc, CreateProcess(delegate_ctlc), createProcess_, waitForProcess)
-import System.Exit (ExitCode)
 
 builtins :: [String]
 builtins = ["cd", "echo", "exit", "pwd", "type"]
@@ -15,9 +17,32 @@ main = do
   hFlush stdout
 
   userInput <- getLine
-  nullGuarded action $ words userInput
+  nullGuarded action $ splitInput userInput
 
   when (userInput /= "exit") main
+
+splitInput :: String -> [String]
+splitInput = unfoldr iter . removeDoubles
+  where
+    removeDoubles :: String -> String
+    removeDoubles = replace "\'\'" ""
+
+    iter :: String -> Maybe (String, String)
+    iter ""               = Nothing
+    iter ('\'':rest)      = inner rest
+    iter (' ':rest)       = iter $ dropWhile isSpace rest
+    iter (c:rest)         = let (word, andThen) = break isSpace rest
+                            in Just (c:word, andThen)
+
+    inner :: String -> Maybe (String, String)
+    inner ""               = Nothing -- TODO mismatched quotes handling
+    inner ('\'':rest)      = iter rest
+    inner (c:rest)         = let (word, _:andThen) = break isSingleQuote rest
+                             in Just (c:word, andThen)
+
+    isSingleQuote :: Char -> Bool
+    isSingleQuote '\'' = True
+    isSingleQuote _    = False
 
 nullGuarded :: (String -> [String] -> IO ()) -> [String] -> IO ()
 nullGuarded _ []     = pure ()
@@ -61,3 +86,12 @@ runExternal :: String -> [String] -> IO ExitCode
 runExternal cmd args = do
   (_,_,_,p) <- createProcess_ "rawSystem" (proc cmd args) { delegate_ctlc = True }
   waitForProcess p
+
+-- | From the "extra" package, Data.List.Extra
+replace :: Eq a => [a] -> [a] -> [a] -> [a]
+replace [] to xs = go xs
+    where go [] = to
+          go (x:xs) = to ++ x : go xs
+replace from to xs | Just xs <- stripPrefix from xs = to ++ replace from to xs
+replace from to (x:xs) = x : replace from to xs
+replace from to [] = []
