@@ -6,3 +6,6 @@ main :: IO ()
 main = do
     putStr "$ "
     hFlush stdout
+
+    cmd <- getLine
+    putStrLn $ cmd <> ": command not found"
