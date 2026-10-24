@@ -21,28 +21,40 @@ main = do
 
   when (userInput /= "exit") main
 
+-- | Messy input parsing, but suprisingly works so far
 splitInput :: String -> [String]
 splitInput = unfoldr iter . removeDoubles
   where
     removeDoubles :: String -> String
-    removeDoubles = replace "\'\'" ""
+    removeDoubles = replace "\'\'" "" . replace "\"\"" ""
 
     iter :: String -> Maybe (String, String)
-    iter ""               = Nothing
-    iter ('\'':rest)      = inner rest
-    iter (' ':rest)       = iter $ dropWhile isSpace rest
-    iter (c:rest)         = let (word, andThen) = break isSpace rest
-                            in Just (c:word, andThen)
+    iter ""          = Nothing
+    iter ('\'':rest) = inner' rest
+    iter ('"':rest)  = inner'' rest
+    iter (' ':rest)  = iter $ dropWhile isSpace rest
+    iter (c:rest)    = let (word, andThen) = break isSpace rest
+                       in Just (c:word, andThen)
 
-    inner :: String -> Maybe (String, String)
-    inner ""               = Nothing -- TODO mismatched quotes handling
-    inner ('\'':rest)      = iter rest
-    inner (c:rest)         = let (word, _:andThen) = break isSingleQuote rest
-                             in Just (c:word, andThen)
+    inner' :: String -> Maybe (String, String)
+    inner' ""          = Nothing -- TODO mismatched quotes handling
+    inner' ('\'':rest) = iter rest
+    inner' (c:rest)    = let (word, _:andThen) = break isSingleQuote rest
+                        in Just (c:word, andThen)
 
     isSingleQuote :: Char -> Bool
     isSingleQuote '\'' = True
     isSingleQuote _    = False
+
+    inner'' :: String -> Maybe (String, String)
+    inner'' ""         = Nothing -- TODO mismatched quotes handling
+    inner'' ('"':rest) = iter rest
+    inner'' (c:rest)   = let (word, _:andThen) = break isDoubleQuote rest
+                         in Just (c:word, andThen)
+
+    isDoubleQuote :: Char -> Bool
+    isDoubleQuote '"' = True
+    isDoubleQuote _   = False
 
 nullGuarded :: (String -> [String] -> IO ()) -> [String] -> IO ()
 nullGuarded _ []     = pure ()
