@@ -9,3 +9,5 @@ main = do
 
     cmd <- getLine
     putStrLn $ cmd <> ": command not found"
+
+    main -- silly forever loop
