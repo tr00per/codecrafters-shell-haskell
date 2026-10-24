@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Control.Monad (when)
 import System.IO (hFlush, stdout)
 
 main :: IO ()
@@ -8,6 +9,8 @@ main = do
     hFlush stdout
 
     cmd <- getLine
-    putStrLn $ cmd <> ": command not found"
+    case cmd of
+        "exit" -> pure ()
+        _      -> putStrLn $ cmd <> ": command not found"
 
-    main -- silly forever loop
+    when (cmd /= "exit") main
