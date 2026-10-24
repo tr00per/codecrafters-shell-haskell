@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Control.Monad (when, void)
-import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist)
+import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.IO (hFlush, stdout)
 import System.Process (proc, CreateProcess(delegate_ctlc), createProcess_, waitForProcess)
 import System.Exit (ExitCode)
@@ -31,8 +31,11 @@ action "echo" args
 action "pwd" _
   = getCurrentDirectory >>= putStrLn
 action "cd" target
-  | null target = putStrLn "" -- TODO not yet
-  | otherwise   = do
+  | null target     = putStrLn "" -- TODO not yet
+  | target == ["~"] = do
+      home <- getHomeDirectory
+      setCurrentDirectory home
+  | otherwise       = do
       let path = unwords target
       exists <- doesDirectoryExist path
       if exists
