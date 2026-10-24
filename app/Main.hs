@@ -1,13 +1,13 @@
 module Main (main) where
 
-import Control.Monad (unless, when, void)
-import System.Directory (findExecutable)
+import Control.Monad (when, void)
+import System.Directory (findExecutable, getCurrentDirectory)
 import System.IO (hFlush, stdout)
 import System.Process (proc, CreateProcess(delegate_ctlc), createProcess_, waitForProcess)
 import System.Exit (ExitCode)
 
 builtins :: [String]
-builtins = ["echo", "exit", "type"]
+builtins = ["echo", "exit", "pwd", "type"]
 
 main :: IO ()
 main = do
@@ -15,17 +15,21 @@ main = do
   hFlush stdout
 
   userInput <- getLine
-  let cmd = words userInput
-  unless (null cmd) $ do
-    action (head cmd) (drop 1 cmd)
+  nullGuarded action $ words userInput
 
   when (userInput /= "exit") main
+
+nullGuarded :: (String -> [String] -> IO ()) -> [String] -> IO ()
+nullGuarded _ []     = pure ()
+nullGuarded a (x:xs) = a x xs
 
 action :: String -> [String] -> IO ()
 action "exit" _
   = pure ()
 action "echo" args
   = putStrLn $ unwords args
+action "pwd" _
+  = getCurrentDirectory >>= putStrLn
 action "type" args
   = let what = unwords args in
     if what `elem` builtins
