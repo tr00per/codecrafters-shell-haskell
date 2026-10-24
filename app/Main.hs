@@ -1,13 +1,13 @@
 module Main (main) where
 
 import Control.Monad (when, void)
-import System.Directory (findExecutable, getCurrentDirectory)
+import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist)
 import System.IO (hFlush, stdout)
 import System.Process (proc, CreateProcess(delegate_ctlc), createProcess_, waitForProcess)
 import System.Exit (ExitCode)
 
 builtins :: [String]
-builtins = ["echo", "exit", "pwd", "type"]
+builtins = ["cd", "echo", "exit", "pwd", "type"]
 
 main :: IO ()
 main = do
@@ -30,6 +30,14 @@ action "echo" args
   = putStrLn $ unwords args
 action "pwd" _
   = getCurrentDirectory >>= putStrLn
+action "cd" target
+  | null target = putStrLn "" -- TODO not yet
+  | otherwise   = do
+      let path = unwords target
+      exists <- doesDirectoryExist path
+      if exists
+        then setCurrentDirectory path
+        else putStrLn $ "cd: " <> path <> ": No such file or directory"
 action "type" args
   = let what = unwords args in
     if what `elem` builtins
