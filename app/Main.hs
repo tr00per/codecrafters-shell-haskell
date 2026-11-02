@@ -51,15 +51,15 @@ parseInput = unfoldr ({-traceShowId . -}iter) . removeDoubles
     inner'' (c:rest)   = let (word, andThen) = break isDoubleQuote rest
                          in Just (c:word, skipFirstIf isDoubleQuote andThen)
 
-breakWithExcape :: (Char -> Bool) -> [String] -> ([String],[String])
+breakWithExcape :: (Char -> Bool) -> String -> (String, String)
 breakWithExcape _ xs@[] = (xs, xs)
 breakWithExcape p xxs@(x:xs)
-  | x == '\\' = let (next,rest) = (take 1 xs,drop 1 xs)
+  | x == '\\' = let (next,rest) = (take 1 xs, drop 1 xs)
                     (ys,zs) = breakWithExcape p rest
-                in (next ++ ys,zs)
+                in (next ++ ys, zs)
   | p x       = ([],xxs)
   | otherwise = let (ys,zs) = breakWithExcape p xs
-                in (x:ys,zs)
+                in (x:ys, zs)
 
 isSpaceOrBackslash :: Char -> Bool
 isSpaceOrBackslash ' '  = True
