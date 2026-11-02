@@ -3,6 +3,7 @@ module Main (main) where
 import Control.Monad (when, void)
 import Data.Char (isSpace)
 import Data.List (unfoldr, stripPrefix)
+-- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.Exit (ExitCode)
 import System.IO (hFlush, stdout)
@@ -17,44 +18,71 @@ main = do
   hFlush stdout
 
   userInput <- getLine
-  nullGuarded action $ splitInput userInput
+  nullGuarded action $ parseInput userInput
 
   when (userInput /= "exit") main
 
--- | Messy input parsing, but suprisingly works so far
-splitInput :: String -> [String]
-splitInput = unfoldr iter . removeDoubles
+-- | Messy input parsing, but suprisingly it works so far
+--   Parsec is not available in this exercise :P
+parseInput :: String -> [String]
+parseInput = unfoldr ({-traceShowId . -}iter) . removeDoubles
   where
     removeDoubles :: String -> String
     removeDoubles = replace "\'\'" "" . replace "\"\"" ""
 
     iter :: String -> Maybe (String, String)
-    iter ""          = Nothing
-    iter ('\'':rest) = inner' rest
-    iter ('"':rest)  = inner'' rest
-    iter (' ':rest)  = iter $ dropWhile isSpace rest
-    iter (c:rest)    = let (word, andThen) = break isSpace rest
-                       in Just (c:word, andThen)
+    iter ""               = Nothing
+    iter ('\'':rest)      = inner' rest
+    iter ('"':rest)       = inner'' rest
+    iter (' ':rest)       = iter $ dropWhile isSpace rest
+    iter ('\\':next:rest) = prepend next $ iter rest
+    iter (c:rest)         = let (word, andThen) = breakWithExcape isSpace rest
+                            in Just (c:word, skipFirstIf isSpace andThen)
 
     inner' :: String -> Maybe (String, String)
     inner' ""          = Nothing -- TODO mismatched quotes handling
     inner' ('\'':rest) = iter rest
-    inner' (c:rest)    = let (word, _:andThen) = break isSingleQuote rest
-                        in Just (c:word, andThen)
-
-    isSingleQuote :: Char -> Bool
-    isSingleQuote '\'' = True
-    isSingleQuote _    = False
+    inner' (c:rest)    = let (word, andThen) = break isSingleQuote rest
+                         in Just (c:word, skipFirstIf isSingleQuote andThen)
 
     inner'' :: String -> Maybe (String, String)
     inner'' ""         = Nothing -- TODO mismatched quotes handling
     inner'' ('"':rest) = iter rest
-    inner'' (c:rest)   = let (word, _:andThen) = break isDoubleQuote rest
-                         in Just (c:word, andThen)
+    inner'' (c:rest)   = let (word, andThen) = break isDoubleQuote rest
+                         in Just (c:word, skipFirstIf isDoubleQuote andThen)
 
-    isDoubleQuote :: Char -> Bool
-    isDoubleQuote '"' = True
-    isDoubleQuote _   = False
+breakWithExcape :: (Char -> Bool) -> [String] -> ([String],[String])
+breakWithExcape _ xs@[] = (xs, xs)
+breakWithExcape p xxs@(x:xs)
+  | x == '\\' = let (next,rest) = (take 1 xs,drop 1 xs)
+                    (ys,zs) = breakWithExcape p rest
+                in (next ++ ys,zs)
+  | p x       = ([],xxs)
+  | otherwise = let (ys,zs) = breakWithExcape p xs
+                in (x:ys,zs)
+
+isSpaceOrBackslash :: Char -> Bool
+isSpaceOrBackslash ' '  = True
+isSpaceOrBackslash '\\' = True
+isSpaceOrBackslash _    = False
+
+isSingleQuote :: Char -> Bool
+isSingleQuote '\'' = True
+isSingleQuote _    = False
+
+isDoubleQuote :: Char -> Bool
+isDoubleQuote '"' = True
+isDoubleQuote _   = False
+
+skipFirstIf :: (Char -> Bool) -> String -> String
+skipFirstIf _ "" = ""
+skipFirstIf check whole@(c:rest)
+  | check c   = rest
+  | otherwise = whole
+
+prepend :: Char -> Maybe (String, String) -> Maybe (String, String)
+prepend c Nothing             = Just (c:"", "")
+prepend c (Just (word, rest)) = Just (c:word, rest)
 
 nullGuarded :: (String -> [String] -> IO ()) -> [String] -> IO ()
 nullGuarded _ []     = pure ()
