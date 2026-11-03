@@ -2,15 +2,16 @@ module Main (main) where
 
 import Control.Monad (when, void)
 import Data.Char (isSpace)
-import Data.List (unfoldr, stripPrefix)
+import Data.List (groupBy, unfoldr, stripPrefix)
 -- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.Exit (ExitCode)
 import System.IO (hFlush, stdout)
 import System.Process (proc, CreateProcess(delegate_ctlc), createProcess_, waitForProcess)
 
-builtins :: [String]
-builtins = ["cd", "echo", "exit", "pwd", "type"]
+debug :: Show a => a -> a
+-- debug = traceShowId
+debug = id
 
 main :: IO ()
 main = do
@@ -22,34 +23,76 @@ main = do
 
   when (userInput /= "exit") main
 
+--------------------------------------------------------------------------------
+-- Syntax
+--------------------------------------------------------------------------------
+
+data Token
+  = Space
+  | Plain String
+  | SingleQuoted String
+  | DoubleQuoted String
+  deriving (Show)
+
+isNotSpaceToken :: Token -> Bool
+isNotSpaceToken Space = False
+isNotSpaceToken _     = True
+
+unToken :: Token -> String
+unToken Space            = "[space]" -- these should be removed during processing
+unToken (Plain x)        = x
+unToken (SingleQuoted x) = x
+unToken (DoubleQuoted x) = x
+
+on :: (String -> String) -> Token -> Token
+on f (Plain x)        = Plain $ f x
+on f (SingleQuoted x) = SingleQuoted $ f x
+on f (DoubleQuoted x) = DoubleQuoted $ f x
+
+--------------------------------------------------------------------------------
+-- Parsing
+--------------------------------------------------------------------------------
+
 -- | Messy input parsing, but suprisingly it works so far
 --   Parsec is not available in this exercise :P
 parseInput :: String -> [String]
-parseInput = unfoldr ({-traceShowId . -}iter) . removeDoubles
+parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
   where
     removeDoubles :: String -> String
     removeDoubles = replace "\'\'" "" . replace "\"\"" ""
 
-    iter :: String -> Maybe (String, String)
+    iter :: String -> Maybe (Token, String)
     iter ""               = Nothing
     iter ('\'':rest)      = inner' rest
     iter ('"':rest)       = inner'' rest
-    iter (' ':rest)       = iter $ dropWhile isSpace rest
+    iter (' ':rest)       = Just (Space, dropWhile isSpace rest)
     iter ('\\':next:rest) = prepend next $ iter rest
-    iter (c:rest)         = let (word, andThen) = breakWithExcape isSpace rest
-                            in Just (c:word, skipFirstIf isSpace andThen)
+    iter (c:rest)         = let (word, andThen) = breakWithExcape isSpaceOrQuote rest
+                            in Just (Plain $ c:word, skipFirstIf isSpace andThen)
 
-    inner' :: String -> Maybe (String, String)
+    inner' :: String -> Maybe (Token, String)
     inner' ""          = Nothing -- TODO mismatched quotes handling
     inner' ('\'':rest) = iter rest
     inner' (c:rest)    = let (word, andThen) = break isSingleQuote rest
-                         in Just (c:word, skipFirstIf isSingleQuote andThen)
+                         in Just (SingleQuoted $ c:word, skipFirstIf isSingleQuote andThen)
 
-    inner'' :: String -> Maybe (String, String)
+    inner'' :: String -> Maybe (Token, String)
     inner'' ""         = Nothing -- TODO mismatched quotes handling
     inner'' ('"':rest) = iter rest
     inner'' (c:rest)   = let (word, andThen) = break isDoubleQuote rest
-                         in Just (c:word, skipFirstIf isDoubleQuote andThen)
+                         in Just (DoubleQuoted $ c:word, skipFirstIf isDoubleQuote andThen)
+
+simplify :: [Token] -> [String]
+simplify []     = []
+simplify (t:ts) = unToken t : args ts
+  where
+    args = map (concat . map unToken . filter isNotSpaceToken) . groupBy plainsSeparate
+
+    plainsSeparate _       Space{}        = False
+    plainsSeparate Plain{} Plain{}        = False
+    plainsSeparate SingleQuoted{} Plain{} = False
+    plainsSeparate DoubleQuoted{} Plain{} = False
+    plainsSeparate _             _        = True
 
 breakWithExcape :: (Char -> Bool) -> String -> (String, String)
 breakWithExcape _ xs@[] = (xs, xs)
@@ -61,10 +104,11 @@ breakWithExcape p xxs@(x:xs)
   | otherwise = let (ys,zs) = breakWithExcape p xs
                 in (x:ys, zs)
 
-isSpaceOrBackslash :: Char -> Bool
-isSpaceOrBackslash ' '  = True
-isSpaceOrBackslash '\\' = True
-isSpaceOrBackslash _    = False
+isSpaceOrQuote :: Char -> Bool
+isSpaceOrQuote ' '  = True
+isSpaceOrQuote '\'' = True
+isSpaceOrQuote '"'  = True
+isSpaceOrQuote _    = False
 
 isSingleQuote :: Char -> Bool
 isSingleQuote '\'' = True
@@ -80,13 +124,16 @@ skipFirstIf check whole@(c:rest)
   | check c   = rest
   | otherwise = whole
 
-prepend :: Char -> Maybe (String, String) -> Maybe (String, String)
-prepend c Nothing             = Just (c:"", "")
-prepend c (Just (word, rest)) = Just (c:word, rest)
+prepend :: Char -> Maybe (Token, String) -> Maybe (Token, String)
+prepend c Nothing             = Just (Plain $ c:"", "")
+prepend c (Just (word, rest)) = Just ((c:) `on` word, rest)
 
-nullGuarded :: (String -> [String] -> IO ()) -> [String] -> IO ()
-nullGuarded _ []     = pure ()
-nullGuarded a (x:xs) = a x xs
+--------------------------------------------------------------------------------
+-- Execution
+--------------------------------------------------------------------------------
+
+builtins :: [String]
+builtins = ["cd", "echo", "exit", "pwd", "type"]
 
 action :: String -> [String] -> IO ()
 action "exit" _
@@ -126,6 +173,14 @@ runExternal :: String -> [String] -> IO ExitCode
 runExternal cmd args = do
   (_,_,_,p) <- createProcess_ "rawSystem" (proc cmd args) { delegate_ctlc = True }
   waitForProcess p
+
+--------------------------------------------------------------------------------
+-- Utils
+--------------------------------------------------------------------------------
+
+nullGuarded :: (String -> [String] -> IO ()) -> [String] -> IO ()
+nullGuarded _ []     = pure ()
+nullGuarded a (x:xs) = a x xs
 
 -- | From the "extra" package, Data.List.Extra
 replace :: Eq a => [a] -> [a] -> [a] -> [a]
