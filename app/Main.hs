@@ -68,7 +68,7 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
     iter (' ':rest)       = Just (Space, dropWhile isSpace rest)
     iter ('\\':next:rest) = prepend next $ iter rest
     iter (c:rest)         = let (word, andThen) = breakWithExcape isSpaceOrQuote rest
-                            in Just (Plain $ c:word, skipFirstIf isSpace andThen)
+                            in Just (Plain $ c:word, andThen)
 
     inner' :: String -> Maybe (Token, String)
     inner' ""          = Nothing -- TODO mismatched quotes handling
@@ -77,10 +77,11 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
                          in Just (SingleQuoted $ c:word, skipFirstIf isSingleQuote andThen)
 
     inner'' :: String -> Maybe (Token, String)
-    inner'' ""         = Nothing -- TODO mismatched quotes handling
-    inner'' ('"':rest) = iter rest
-    inner'' (c:rest)   = let (word, andThen) = break isDoubleQuote rest
-                         in Just (DoubleQuoted $ c:word, skipFirstIf isDoubleQuote andThen)
+    inner'' ""               = Nothing -- TODO mismatched quotes handling
+    inner'' ('"':rest)       = iter rest
+    inner'' ('\\':next:rest) = prepend next $ inner'' rest
+    inner'' (c:rest)         = let (word, andThen) = breakWithExcape isDoubleQuote rest
+                               in Just (DoubleQuoted $ c:word, skipFirstIf isDoubleQuote andThen)
 
 simplify :: [Token] -> [String]
 simplify []     = []
