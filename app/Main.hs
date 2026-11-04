@@ -8,8 +8,8 @@ import Data.List (groupBy, unfoldr, stripPrefix, find)
 -- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.Exit (ExitCode)
-import System.IO (IOMode(WriteMode), hFlush, stdout, withFile, hPutStrLn)
-import System.Process (proc, CreateProcess(delegate_ctlc, std_out), createProcess_, waitForProcess, StdStream (Inherit, UseHandle))
+import System.IO (IOMode(WriteMode), hFlush, stdout, withFile, hPutStrLn, Handle)
+import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle))
 
 debug :: Show a => a -> a
 -- debug = traceShowId
@@ -21,7 +21,7 @@ main = do
   hFlush stdout
 
   userInput <- getLine
-  nullGuarded action $ parseInput userInput
+  nullGuarded (ensureRedirectTargetsExist action) $ parseInput userInput
 
   when (userInput /= "exit") main
 
@@ -31,12 +31,17 @@ main = do
 
 data Runtime
   = Cmd String [String]
-  | StdOut String
+  | StdOut { unPath :: String }
+  | StdErr { unPath :: String }
   deriving (Show)
 
 runtimeStdOutRedireciton :: Runtime -> Bool
 runtimeStdOutRedireciton StdOut{} = True
 runtimeStdOutRedireciton _        = False
+
+runtimeStdErrRedireciton :: Runtime -> Bool
+runtimeStdErrRedireciton StdErr{} = True
+runtimeStdErrRedireciton _        = False
 
 data Token
   = Space
@@ -44,7 +49,16 @@ data Token
   | SingleQuoted String
   | DoubleQuoted String
   | StdOutRedir
+  | StdErrRedir
   deriving (Show)
+
+isStdOutRedir :: Token -> Bool
+isStdOutRedir StdOutRedir = True
+isStdOutRedir _           = False
+
+isStdErrRedir :: Token -> Bool
+isStdErrRedir StdErrRedir = True
+isStdErrRedir _           = False
 
 isNotSpaceToken :: Token -> Bool
 isNotSpaceToken Space = False
@@ -56,6 +70,7 @@ unToken (Plain x)        = x
 unToken (SingleQuoted x) = x
 unToken (DoubleQuoted x) = x
 unToken StdOutRedir      = "[stdout redir]"
+unToken StdErrRedir      = "[stderr redir]"
 
 on :: (String -> String) -> Token -> Token
 on _ Space            = Space
@@ -63,6 +78,7 @@ on f (Plain x)        = Plain $ f x
 on f (SingleQuoted x) = SingleQuoted $ f x
 on f (DoubleQuoted x) = DoubleQuoted $ f x
 on f StdOutRedir      = StdOutRedir
+on f StdErrRedir      = StdErrRedir
 
 --------------------------------------------------------------------------------
 -- Parsing
@@ -83,6 +99,7 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
     iter ('\\':next:rest) = prepend next $ iter rest
     iter ('>':rest)       = Just (StdOutRedir, dropWhile isSpace rest)
     iter ('1':'>':rest)   = Just (StdOutRedir, dropWhile isSpace rest)
+    iter ('2':'>':rest)   = Just (StdErrRedir, dropWhile isSpace rest)
     iter (' ':rest)       = Just (Space, dropWhile isSpace rest)
     iter (c:rest)         = let (word, andThen) = breakWithExcape isSpaceOrQuote rest
                             in Just (Plain $ c:word, andThen)
@@ -102,18 +119,19 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
 
 simplify :: [Token] -> [Runtime]
 simplify []     = []
-simplify (t:ts) = Cmd (unToken t) (args ts) : [StdOut x | x <- outredir ts]
+simplify (t:ts) = Cmd (unToken t) (args ts) : [StdOut x | x <- redir isStdOutRedir ts] ++  [StdErr x | x <- redir isStdErrRedir ts]
   where
     commons = map (concatMap unToken . filter isNotSpaceToken) . filter nonEmptyGroups . groupBy plainsSeparate
 
     args = commons . takeWhile isArgsToken
 
-    outredir = commons . drop 1 . dropWhile isArgsToken
+    redir needle = commons . takeWhile isArgsToken . drop 1 . dropWhile (not . needle)
 
     nonEmptyGroups [Space] = False
     nonEmptyGroups _       = True
 
     isArgsToken StdOutRedir = False
+    isArgsToken StdErrRedir = False
     isArgsToken _           = True
 
     plainsSeparate _       Space{}        = False
@@ -170,7 +188,7 @@ action (Cmd "echo" args) extras
   = outLn extras $ unwords args
 action (Cmd "pwd" _) extras
   = getCurrentDirectory >>= outLn extras
-action (Cmd "cd" target) _
+action (Cmd "cd" target) extras
   | null target     = putStrLn "" -- TODO not yet
   | target == ["~"] = do
       home <- getHomeDirectory
@@ -180,18 +198,32 @@ action (Cmd "cd" target) _
       exists <- doesDirectoryExist path
       if exists
         then setCurrentDirectory path
-        else putStrLn $ "cd: " <> path <> ": No such file or directory"
+        else errLn extras $ "cd: " <> path <> ": No such file or directory"
 action (Cmd "type" args) extras
   = let what = unwords args in
     if what `elem` builtins
     then outLn extras $ what <> " is a shell builtin"
-    else external args (\cmd -> putStrLn $ cmd <> ": not found") (\p -> outLn extras $ what <> " is " <> p)
+    else external args (\cmd -> errLn extras $ cmd <> ": not found") (\p -> outLn extras $ what <> " is " <> p)
 action (Cmd exe args) extras
-  = external [exe] (\cmd -> putStrLn $ cmd <> ": command not found") (\_ -> void $ runExternal exe args extras)
+  = external [exe] (\cmd -> errLn extras $ cmd <> ": command not found") (\_ -> void $ runExternal exe args extras)
+
+ensureRedirectTargetsExist :: (Runtime -> [Runtime] -> IO ()) -> Runtime -> [Runtime] -> IO ()
+ensureRedirectTargetsExist go cmd extras = do
+  maybe skip touch $ find runtimeStdOutRedireciton extras
+  maybe skip touch $ find runtimeStdErrRedireciton extras
+  go cmd extras
+
+  where
+    skip = pure ()
+    touch = flip writeFile "" . unPath
 
 outLn :: [Runtime] -> String -> IO ()
 outLn (find runtimeStdOutRedireciton -> Just (StdOut path)) message = withFile path WriteMode (`hPutStrLn` message)
 outLn _                                                     message = putStrLn message
+
+errLn :: [Runtime] -> String -> IO ()
+errLn (find runtimeStdErrRedireciton -> Just (StdErr path)) message = withFile path WriteMode (`hPutStrLn` message)
+errLn _                                                     message = putStrLn message
 
 external :: [String] -> (String -> IO ()) -> (FilePath -> IO ()) -> IO ()
 external []      _ _ = putStrLn ""
@@ -202,14 +234,21 @@ external (cmd:_) f r = do
     Just p  -> r p
 
 runExternal :: String -> [String] -> [Runtime] -> IO ExitCode
-runExternal cmd args (find runtimeStdOutRedireciton -> Just (StdOut path)) =
-  withFile path WriteMode $ \h -> do
-    let stdout = UseHandle h
-    (_,_,_,p) <- createProcess_ ("runExternal: " <> cmd) (proc cmd args) { std_out = stdout, delegate_ctlc = True }
-    waitForProcess p
-runExternal cmd args _ = do
-  (_,_,_,p) <- createProcess_ ("runExternal: " <> cmd) (proc cmd args) { delegate_ctlc = True }
-  waitForProcess p
+runExternal cmd args extras = do
+  let stdoutRedirect = find runtimeStdOutRedireciton extras
+      stderrRedirect = find runtimeStdErrRedireciton extras
+  run (redirect stdoutRedirect) (redirect stderrRedirect)
+
+  where
+    run :: ((StdStream -> IO ExitCode) -> IO ExitCode) -> ((StdStream -> IO ExitCode) -> IO ExitCode) -> IO ExitCode
+    run out err
+      = out $ \stdout -> err $ \stderr -> do
+          (_,_,_,p) <- createProcess_ ("runExternal: " <> cmd) (proc cmd args) { std_out = stdout, std_err = stderr, delegate_ctlc = True }
+          waitForProcess p
+
+    redirect :: Maybe Runtime -> (StdStream -> IO ExitCode) -> IO ExitCode
+    redirect Nothing                 f = f Inherit
+    redirect (Just (unPath -> path)) f = withFile path WriteMode (f . UseHandle)
 
 --------------------------------------------------------------------------------
 -- Utils
