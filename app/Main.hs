@@ -193,7 +193,7 @@ prepend c (Just (word, rest)) = Just ((c:) `on` word, rest)
 --------------------------------------------------------------------------------
 
 builtins :: [String]
-builtins = ["cd", "echo", "exit", "pwd", "type"]
+builtins = ["cd", "echo", "exit", "jobs", "pwd", "type"]
 
 action :: Runtime -> [Runtime] -> IO ()
 action (Cmd "exit" _) _
@@ -218,6 +218,8 @@ action (Cmd "type" args) extras
     if what `elem` builtins
     then outLn extras $ what <> " is a shell builtin"
     else external args (\cmd -> errLn extras $ cmd <> ": not found") (\p -> outLn extras $ what <> " is " <> p)
+action (Cmd "jobs" _) _
+  = pure ()
 action (Cmd exe args) extras
   = external [exe] (\cmd -> errLn extras $ cmd <> ": command not found") (\_ -> void $ runExternal exe args extras)
 
