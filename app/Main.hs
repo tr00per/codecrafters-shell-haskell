@@ -1,4 +1,5 @@
 {-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE TupleSections #-}
 module Main (main) where
 
 import Control.Exception (bracket)
@@ -8,7 +9,7 @@ import Data.List (groupBy, unfoldr, stripPrefix, find)
 -- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.Exit (ExitCode)
-import System.IO (IOMode(WriteMode), hFlush, stdout, withFile, hPutStrLn, Handle)
+import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
 import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle))
 
 debug :: Show a => a -> a
@@ -29,10 +30,17 @@ main = do
 -- Syntax
 --------------------------------------------------------------------------------
 
+data RedirMode = RedirectAndOverwrite | RedirectAndAppend
+  deriving (Eq, Show)
+
+redirModeToIoMode :: RedirMode -> IOMode
+redirModeToIoMode RedirectAndOverwrite = WriteMode
+redirModeToIoMode RedirectAndAppend    = AppendMode
+
 data Runtime
   = Cmd String [String]
-  | StdOut { unPath :: String }
-  | StdErr { unPath :: String }
+  | StdOut { rMode :: RedirMode, rPath :: String }
+  | StdErr { rMode :: RedirMode, rPath :: String }
   deriving (Show)
 
 runtimeStdOutRedireciton :: Runtime -> Bool
@@ -48,37 +56,37 @@ data Token
   | Plain String
   | SingleQuoted String
   | DoubleQuoted String
-  | StdOutRedir
-  | StdErrRedir
+  | StdOutRedir { tMode :: RedirMode }
+  | StdErrRedir { tMode :: RedirMode }
   deriving (Show)
 
 isStdOutRedir :: Token -> Bool
-isStdOutRedir StdOutRedir = True
-isStdOutRedir _           = False
+isStdOutRedir StdOutRedir{} = True
+isStdOutRedir _             = False
 
 isStdErrRedir :: Token -> Bool
-isStdErrRedir StdErrRedir = True
-isStdErrRedir _           = False
+isStdErrRedir StdErrRedir{} = True
+isStdErrRedir _             = False
 
 isNotSpaceToken :: Token -> Bool
 isNotSpaceToken Space = False
 isNotSpaceToken _     = True
 
 unToken :: Token -> String
-unToken Space            = "[space]" -- these should be removed during processing
+unToken Space{}          = "[space]" -- these should be removed during processing
 unToken (Plain x)        = x
 unToken (SingleQuoted x) = x
 unToken (DoubleQuoted x) = x
-unToken StdOutRedir      = "[stdout redir]"
-unToken StdErrRedir      = "[stderr redir]"
+unToken StdOutRedir{}    = "[stdout redir]"
+unToken StdErrRedir{}    = "[stderr redir]"
 
 on :: (String -> String) -> Token -> Token
-on _ Space            = Space
+on _ x@Space{}        = x
 on f (Plain x)        = Plain $ f x
 on f (SingleQuoted x) = SingleQuoted $ f x
 on f (DoubleQuoted x) = DoubleQuoted $ f x
-on f StdOutRedir      = StdOutRedir
-on f StdErrRedir      = StdErrRedir
+on f x@StdOutRedir{}  = x
+on f x@StdErrRedir{}  = x
 
 --------------------------------------------------------------------------------
 -- Parsing
@@ -93,16 +101,19 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
     removeDoubles = replace "\'\'" "" . replace "\"\"" ""
 
     iter :: String -> Maybe (Token, String)
-    iter ""               = Nothing
-    iter ('\'':rest)      = inner' rest
-    iter ('"':rest)       = inner'' rest
-    iter ('\\':next:rest) = prepend next $ iter rest
-    iter ('>':rest)       = Just (StdOutRedir, dropWhile isSpace rest)
-    iter ('1':'>':rest)   = Just (StdOutRedir, dropWhile isSpace rest)
-    iter ('2':'>':rest)   = Just (StdErrRedir, dropWhile isSpace rest)
-    iter (' ':rest)       = Just (Space, dropWhile isSpace rest)
-    iter (c:rest)         = let (word, andThen) = breakWithExcape isSpaceOrQuote rest
-                            in Just (Plain $ c:word, andThen)
+    iter ""                 = Nothing
+    iter ('\'':rest)        = inner' rest
+    iter ('"':rest)         = inner'' rest
+    iter ('\\':next:rest)   = prepend next $ iter rest
+    iter ('>':'>':rest)     = Just (StdOutRedir RedirectAndAppend, dropWhile isSpace rest)
+    iter ('1':'>':'>':rest) = Just (StdOutRedir RedirectAndAppend, dropWhile isSpace rest)
+    iter ('2':'>':'>':rest) = Just (StdErrRedir RedirectAndAppend, dropWhile isSpace rest)
+    iter ('>':rest)         = Just (StdOutRedir RedirectAndOverwrite, dropWhile isSpace rest)
+    iter ('1':'>':rest)     = Just (StdOutRedir RedirectAndOverwrite, dropWhile isSpace rest)
+    iter ('2':'>':rest)     = Just (StdErrRedir RedirectAndOverwrite, dropWhile isSpace rest)
+    iter (' ':rest)         = Just (Space, dropWhile isSpace rest)
+    iter (c:rest)           = let (word, andThen) = breakWithExcape isSpaceOrQuote rest
+                              in Just (Plain $ c:word, andThen)
 
     inner' :: String -> Maybe (Token, String)
     inner' ""          = Nothing -- TODO mismatched quotes handling
@@ -119,20 +130,23 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
 
 simplify :: [Token] -> [Runtime]
 simplify []     = []
-simplify (t:ts) = Cmd (unToken t) (args ts) : [StdOut x | x <- redir isStdOutRedir ts] ++  [StdErr x | x <- redir isStdErrRedir ts]
+simplify (t:ts) = Cmd (unToken t) (args ts) : [StdOut m p | (m, p) <- redir isStdOutRedir ts] ++  [StdErr m p | (m, p) <- redir isStdErrRedir ts]
   where
     commons = map (concatMap unToken . filter isNotSpaceToken) . filter nonEmptyGroups . groupBy plainsSeparate
 
     args = commons . takeWhile isArgsToken
 
-    redir needle = commons . takeWhile isArgsToken . drop 1 . dropWhile (not . needle)
+    redir needle = modeAndPath . dropWhile (not . needle)
+      where
+        modeAndPath []     = []
+        modeAndPath (a:as) = fmap (tMode a,) . commons . takeWhile isArgsToken $ as
 
     nonEmptyGroups [Space] = False
     nonEmptyGroups _       = True
 
-    isArgsToken StdOutRedir = False
-    isArgsToken StdErrRedir = False
-    isArgsToken _           = True
+    isArgsToken StdOutRedir{} = False
+    isArgsToken StdErrRedir{} = False
+    isArgsToken _             = True
 
     plainsSeparate _       Space{}        = False
     plainsSeparate Plain{} Plain{}        = False
@@ -215,15 +229,15 @@ ensureRedirectTargetsExist go cmd extras = do
 
   where
     skip = pure ()
-    touch = flip writeFile "" . unPath
+    touch = flip appendFile "" . rPath
 
 outLn :: [Runtime] -> String -> IO ()
-outLn (find runtimeStdOutRedireciton -> Just (StdOut path)) message = withFile path WriteMode (`hPutStrLn` message)
-outLn _                                                     message = putStrLn message
+outLn (find runtimeStdOutRedireciton -> Just (StdOut mode path)) message = withFile path (redirModeToIoMode mode) (`hPutStrLn` message)
+outLn _                                                          message = putStrLn message
 
 errLn :: [Runtime] -> String -> IO ()
-errLn (find runtimeStdErrRedireciton -> Just (StdErr path)) message = withFile path WriteMode (`hPutStrLn` message)
-errLn _                                                     message = putStrLn message
+errLn (find runtimeStdErrRedireciton -> Just (StdErr mode path)) message = withFile path (redirModeToIoMode mode) (`hPutStrLn` message)
+errLn _                                                          message = putStrLn message
 
 external :: [String] -> (String -> IO ()) -> (FilePath -> IO ()) -> IO ()
 external []      _ _ = putStrLn ""
@@ -247,8 +261,8 @@ runExternal cmd args extras = do
           waitForProcess p
 
     redirect :: Maybe Runtime -> (StdStream -> IO ExitCode) -> IO ExitCode
-    redirect Nothing                 f = f Inherit
-    redirect (Just (unPath -> path)) f = withFile path WriteMode (f . UseHandle)
+    redirect Nothing      f = f Inherit
+    redirect (Just redir) f = withFile (rPath redir) (redirModeToIoMode $ rMode redir) (f . UseHandle)
 
 --------------------------------------------------------------------------------
 -- Utils
