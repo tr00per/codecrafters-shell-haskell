@@ -250,7 +250,7 @@ action (Cmd _ "type" args) extras
 action (Cmd _ "jobs" _) extras
   = do
     js <- using jobs
-    forM_ (zip [0..] $ reverse js) $ \j -> lift $ listJob j >>= outLn extras
+    forM_ (reverse $ zip [0..] js) $ \j -> lift $ listJob j >>= outLn extras
     pure ExitSuccess
 action (Cmd bg exe args) extras
   = withExternal (exe:args) failure runner
