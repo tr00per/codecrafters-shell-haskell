@@ -1,30 +1,35 @@
 {-# LANGUAGE ViewPatterns #-}
 {-# LANGUAGE TupleSections #-}
+{-# LANGUAGE InstanceSigs #-}
 module Main (main) where
 
-import Control.Exception (bracket)
+import Control.Arrow (first)
+import Control.Exception (bracket, try, IOException)
 import Control.Monad (when, void)
 import Data.Char (isSpace)
 import Data.List (groupBy, unfoldr, stripPrefix, find)
 -- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
-import System.Exit (ExitCode)
+import System.Exit (ExitCode(..))
 import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
-import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle))
+import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid)
 
 debug :: Show a => a -> a
 -- debug = traceShowId
 debug = id
 
 main :: IO ()
-main = do
-  putStr "$ "
-  hFlush stdout
+main = void $ runApp loop newEnvironment
 
-  userInput <- getLine
+loop :: App ()
+loop = do
+  lift $ putStr "$ "
+  lift $ hFlush stdout
+
+  userInput <- lift getLine
   nullGuarded (ensureRedirectTargetsExist action) $ parseInput userInput
 
-  when (userInput /= "exit") main
+  when (userInput /= "exit") loop
 
 --------------------------------------------------------------------------------
 -- Syntax
@@ -38,9 +43,16 @@ redirModeToIoMode RedirectAndOverwrite = WriteMode
 redirModeToIoMode RedirectAndAppend    = AppendMode
 
 data Runtime
-  = Cmd String [String]
-  | StdOut { rMode :: RedirMode, rPath :: String }
-  | StdErr { rMode :: RedirMode, rPath :: String }
+  = Cmd { rBackground :: Bool
+        , rExe :: String
+        , rArgs :: [String]
+        }
+  | StdOut { rMode :: RedirMode
+           , rPath :: String
+           }
+  | StdErr { rMode :: RedirMode
+           , rPath :: String
+           }
   deriving (Show)
 
 runtimeStdOutRedireciton :: Runtime -> Bool
@@ -58,7 +70,12 @@ data Token
   | DoubleQuoted String
   | StdOutRedir { tMode :: RedirMode }
   | StdErrRedir { tMode :: RedirMode }
+  | SendToBg
   deriving (Show)
+
+isSendToBg :: Token -> Bool
+isSendToBg SendToBg{} = True
+isSendToBg _          = False
 
 isStdOutRedir :: Token -> Bool
 isStdOutRedir StdOutRedir{} = True
@@ -79,6 +96,7 @@ unToken (SingleQuoted x) = x
 unToken (DoubleQuoted x) = x
 unToken StdOutRedir{}    = "[stdout redir]"
 unToken StdErrRedir{}    = "[stderr redir]"
+unToken SendToBg{}       = "[&]"
 
 on :: (String -> String) -> Token -> Token
 on _ x@Space{}        = x
@@ -87,6 +105,7 @@ on f (SingleQuoted x) = SingleQuoted $ f x
 on f (DoubleQuoted x) = DoubleQuoted $ f x
 on f x@StdOutRedir{}  = x
 on f x@StdErrRedir{}  = x
+on _ x@SendToBg{}     = x
 
 --------------------------------------------------------------------------------
 -- Parsing
@@ -100,18 +119,21 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
     removeDoubles :: String -> String
     removeDoubles = replace "\'\'" "" . replace "\"\"" ""
 
+    skipWS = dropWhile isSpace
+
     iter :: String -> Maybe (Token, String)
     iter ""                 = Nothing
     iter ('\'':rest)        = inner' rest
     iter ('"':rest)         = inner'' rest
     iter ('\\':next:rest)   = prepend next $ iter rest
-    iter ('>':'>':rest)     = Just (StdOutRedir RedirectAndAppend, dropWhile isSpace rest)
-    iter ('1':'>':'>':rest) = Just (StdOutRedir RedirectAndAppend, dropWhile isSpace rest)
-    iter ('2':'>':'>':rest) = Just (StdErrRedir RedirectAndAppend, dropWhile isSpace rest)
-    iter ('>':rest)         = Just (StdOutRedir RedirectAndOverwrite, dropWhile isSpace rest)
-    iter ('1':'>':rest)     = Just (StdOutRedir RedirectAndOverwrite, dropWhile isSpace rest)
-    iter ('2':'>':rest)     = Just (StdErrRedir RedirectAndOverwrite, dropWhile isSpace rest)
-    iter (' ':rest)         = Just (Space, dropWhile isSpace rest)
+    iter ('>':'>':rest)     = Just (StdOutRedir RedirectAndAppend, skipWS rest)
+    iter ('1':'>':'>':rest) = Just (StdOutRedir RedirectAndAppend, skipWS rest)
+    iter ('2':'>':'>':rest) = Just (StdErrRedir RedirectAndAppend, skipWS rest)
+    iter ('>':rest)         = Just (StdOutRedir RedirectAndOverwrite, skipWS rest)
+    iter ('1':'>':rest)     = Just (StdOutRedir RedirectAndOverwrite, skipWS rest)
+    iter ('2':'>':rest)     = Just (StdErrRedir RedirectAndOverwrite, skipWS rest)
+    iter ('&':rest)         = Just (SendToBg, skipWS rest)
+    iter (' ':rest)         = Just (Space, skipWS rest)
     iter (c:rest)           = let (word, andThen) = breakWithExcape isSpaceOrQuote rest
                               in Just (Plain $ c:word, andThen)
 
@@ -130,7 +152,7 @@ parseInput = debug . simplify . debug . unfoldr (debug . iter) . removeDoubles
 
 simplify :: [Token] -> [Runtime]
 simplify []     = []
-simplify (t:ts) = Cmd (unToken t) (args ts) : [StdOut m p | (m, p) <- redir isStdOutRedir ts] ++  [StdErr m p | (m, p) <- redir isStdErrRedir ts]
+simplify (t:ts) = Cmd shouldSendToBg (unToken t) (args ts) : [StdOut m p | (m, p) <- redir isStdOutRedir ts] ++  [StdErr m p | (m, p) <- redir isStdErrRedir ts]
   where
     commons = map (concatMap unToken . filter isNotSpaceToken) . filter nonEmptyGroups . groupBy plainsSeparate
 
@@ -141,11 +163,14 @@ simplify (t:ts) = Cmd (unToken t) (args ts) : [StdOut m p | (m, p) <- redir isSt
         modeAndPath []     = []
         modeAndPath (a:as) = fmap (tMode a,) . commons . takeWhile isArgsToken $ as
 
+    shouldSendToBg = any isSendToBg ts
+
     nonEmptyGroups [Space] = False
     nonEmptyGroups _       = True
 
     isArgsToken StdOutRedir{} = False
     isArgsToken StdErrRedir{} = False
+    isArgsToken SendToBg      = False
     isArgsToken _             = True
 
     plainsSeparate _       Space{}        = False
@@ -195,38 +220,44 @@ prepend c (Just (word, rest)) = Just ((c:) `on` word, rest)
 builtins :: [String]
 builtins = ["cd", "echo", "exit", "jobs", "pwd", "type"]
 
-action :: Runtime -> [Runtime] -> IO ()
-action (Cmd "exit" _) _
-  = pure ()
-action (Cmd "echo" args) extras
-  = outLn extras $ unwords args
-action (Cmd "pwd" _) extras
-  = getCurrentDirectory >>= outLn extras
-action (Cmd "cd" target) extras
-  | null target     = putStrLn "" -- TODO not yet
-  | target == ["~"] = do
+action :: Runtime -> [Runtime] -> App ExitCode
+action (Cmd _ "exit" _) _
+  = pure ExitSuccess
+action (Cmd _ "echo" args) extras
+  = wrap $ outLn extras $ unwords args
+action (Cmd _ "pwd" _) extras
+  = wrap $ getCurrentDirectory >>= outLn extras
+action (Cmd _ "cd" target) extras
+  | null target     = wrap $ putStrLn "" -- TODO not yet
+  | target == ["~"] = wrap $ do
       home <- getHomeDirectory
       setCurrentDirectory home
-  | otherwise       = do
+  | otherwise       = wrap $ do
       let path = unwords target
       exists <- doesDirectoryExist path
       if exists
         then setCurrentDirectory path
         else errLn extras $ "cd: " <> path <> ": No such file or directory"
-action (Cmd "type" args) extras
+action (Cmd _ "type" args) extras
   = let what = unwords args in
     if what `elem` builtins
-    then outLn extras $ what <> " is a shell builtin"
-    else external args (\cmd -> errLn extras $ cmd <> ": not found") (\p -> outLn extras $ what <> " is " <> p)
-action (Cmd "jobs" _) _
-  = pure ()
-action (Cmd exe args) extras
-  = external [exe] (\cmd -> errLn extras $ cmd <> ": command not found") (\_ -> void $ runExternal exe args extras)
+    then wrap $ outLn extras $ what <> " is a shell builtin"
+    else external args failure (success what)
+  where
+    failure cmd = errLn extras $ cmd <> ": not found"
+    success what p = outLn extras (what <> " is " <> p) >> pure (Right ExitSuccess)
+action (Cmd _ "jobs" _) extras
+  = pure ExitSuccess
+action (Cmd bg exe args) extras
+  = external [exe] failure runner
+  where
+    failure cmd = errLn extras $ cmd <> ": command not found"
+    runner _ = runExternal bg exe args extras
 
-ensureRedirectTargetsExist :: (Runtime -> [Runtime] -> IO ()) -> Runtime -> [Runtime] -> IO ()
+ensureRedirectTargetsExist :: (Runtime -> [Runtime] -> App ExitCode) -> Runtime -> [Runtime] -> App ExitCode
 ensureRedirectTargetsExist go cmd extras = do
-  maybe skip touch $ find runtimeStdOutRedireciton extras
-  maybe skip touch $ find runtimeStdErrRedireciton extras
+  lift $ maybe skip touch $ find runtimeStdOutRedireciton extras
+  lift $ maybe skip touch $ find runtimeStdErrRedireciton extras
   go cmd extras
 
   where
@@ -241,44 +272,120 @@ errLn :: [Runtime] -> String -> IO ()
 errLn (find runtimeStdErrRedireciton -> Just (StdErr mode path)) message = withFile path (redirModeToIoMode mode) (`hPutStrLn` message)
 errLn _                                                          message = putStrLn message
 
-external :: [String] -> (String -> IO ()) -> (FilePath -> IO ()) -> IO ()
-external []      _ _ = putStrLn ""
+external :: [String] -> (String -> IO ()) -> (FilePath -> IO HandleOrExit) -> App ExitCode
+external []      _ _ = wrap $ putStrLn ""
 external (cmd:_) f r = do
-  exe <- findExecutable cmd
+  exe <- lift $ findExecutable cmd
   case exe of
-    Nothing -> f cmd
-    Just p  -> r p
+    Nothing -> lift (f cmd) >> pure (ExitFailure 1)
+    Just p  -> do
+               result <- lift $ r p
+               case result of
+                 Right code  -> pure code
+                 Left handle -> do
+                                mpid <- lift $ getPid handle
+                                env <- get
+                                let jobId = nextJob env
+                                    jobIdPrefix pid = "[" <> show jobId <> "] " <> show pid
+                                lift $ putStrLn $ maybe "[TODO]" jobIdPrefix mpid
+                                set $ env { nextJob = succ jobId
+                                          , jobs = handle : jobs env
+                                          }
+                                pure ExitSuccess
 
-runExternal :: String -> [String] -> [Runtime] -> IO ExitCode
-runExternal cmd args extras = do
+runExternal :: Bool -> String -> [String] -> [Runtime] -> IO HandleOrExit
+runExternal bg cmd args extras = do
   let stdoutRedirect = find runtimeStdOutRedireciton extras
       stderrRedirect = find runtimeStdErrRedireciton extras
   run (redirect stdoutRedirect) (redirect stderrRedirect)
 
   where
-    run :: ((StdStream -> IO ExitCode) -> IO ExitCode) -> ((StdStream -> IO ExitCode) -> IO ExitCode) -> IO ExitCode
+    run :: ((StdStream -> IO HandleOrExit) -> IO HandleOrExit) -> ((StdStream -> IO HandleOrExit) -> IO HandleOrExit) -> IO HandleOrExit
     run out err
       = out $ \stdout -> err $ \stderr -> do
-          (_,_,_,p) <- createProcess_ ("runExternal: " <> cmd) (proc cmd args) { std_out = stdout, std_err = stderr, delegate_ctlc = True }
-          waitForProcess p
+          (_,_,_,ph) <- createProcess_ ("runExternal: " <> cmd) (proc cmd args) { std_out = stdout, std_err = stderr, delegate_ctlc = True }
+          if bg
+            then pure $ Left ph
+            else Right <$> waitForProcess ph
 
-    redirect :: Maybe Runtime -> (StdStream -> IO ExitCode) -> IO ExitCode
+    redirect :: Maybe Runtime -> (StdStream -> IO r) -> IO r
     redirect Nothing      f = f Inherit
     redirect (Just redir) f = withFile (rPath redir) (redirModeToIoMode $ rMode redir) (f . UseHandle)
+
+type HandleOrExit = Either ProcessHandle ExitCode
 
 --------------------------------------------------------------------------------
 -- Utils
 --------------------------------------------------------------------------------
 
-nullGuarded :: (a -> [a] -> IO ()) -> [a] -> IO ()
-nullGuarded _ []     = pure ()
+nullGuarded :: (a -> [a] -> App ExitCode) -> [a] -> App ExitCode
+nullGuarded _ []     = pure ExitSuccess
 nullGuarded a (x:xs) = a x xs
 
 -- | From the "extra" package, Data.List.Extra
 replace :: Eq a => [a] -> [a] -> [a] -> [a]
 replace [] to xs = go xs
-    where go [] = to
-          go (x:xs) = to ++ x : go xs
+  where go [] = to
+        go (x:xs) = to ++ x : go xs
 replace from to xs | Just xs <- stripPrefix from xs = to ++ replace from to xs
 replace from to (x:xs) = x : replace from to xs
 replace from to [] = []
+
+--------------------------------------------------------------------------------
+-- Reinventing the wheel, because 'mtl' and 'transformers' are not included :P
+-- Not to mention 'containers'...
+--------------------------------------------------------------------------------
+
+type Jobs = [ProcessHandle]
+
+data Environment
+  = Environment
+  { nextJob :: Int
+  , jobs :: Jobs
+  }
+
+newEnvironment :: Environment
+newEnvironment
+  = Environment
+  { nextJob = 1
+  , jobs = []
+  }
+
+newtype App a = App { runApp :: Environment -> IO (a, Environment) }
+
+instance Functor App where
+  fmap :: (a -> b) -> App a -> App b
+  fmap f app = App $ fmap (first f) . runApp app
+
+instance Applicative App where
+  pure :: a -> App a
+  pure x = App $ \env -> pure (x, env)
+
+  (<*>) :: App (a -> b) -> App a -> App b
+  (<*>) fapp app = App $ \env -> do
+                     (x, env') <- runApp app env
+                     (f, env'') <- runApp fapp env'
+                     pure (f x, env'')
+
+instance Monad App where
+  (>>=) :: App a -> (a -> App b) -> App b
+  (>>=) app next = App $ \env -> do
+                     (x, env') <- runApp app env
+                     runApp (next x) env'
+
+lift :: IO a -> App a
+lift io = App $ \env -> (,env) <$> io
+
+wrap :: IO () -> App ExitCode
+wrap io = App $ \env -> (,env) . handler <$> try io
+  where
+    handler = either (const (ExitFailure 1) :: IOException -> ExitCode) (const ExitSuccess)
+
+get :: App Environment
+get = App $ \env -> pure (env, env)
+
+using :: (Environment -> x) -> App x
+using f = f <$> get
+
+set :: Environment -> App ()
+set new = App $ const $ pure ((), new)
