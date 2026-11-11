@@ -6,7 +6,7 @@ module Main (main) where
 
 import Control.Arrow (first)
 import Control.Exception (bracket, try, IOException)
-import Control.Monad (when, void, forM_)
+import Control.Monad (when, void, forM_, forM)
 import Data.Char (isSpace)
 import Data.List (groupBy, unfoldr, stripPrefix, find)
 -- import Debug.Trace (traceShowId)
@@ -14,6 +14,7 @@ import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirector
 import System.Exit (ExitCode(..))
 import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
 import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid, getProcessExitCode)
+import Data.Maybe (catMaybes)
 
 debug :: Show a => a -> a
 -- debug = traceShowId
@@ -251,6 +252,7 @@ action (Cmd _ "jobs" _) extras
   = do
     js <- using jobs
     forM_ (reverse $ zip [0..] js) $ \j -> lift $ listJob j >>= outLn extras
+    reapJobs
     pure ExitSuccess
 action (Cmd bg exe args) extras
   = withExternal (exe:args) failure runner
@@ -332,6 +334,14 @@ listJob (idx, Job{..}) = do
       | idx == 1  = "- "
       | otherwise = "  "
 
+reapJobs :: App ()
+reapJobs = do
+  js <- using jobs
+  js' <- lift $ forM js $ \job -> do
+           mcode <- getProcessExitCode $ jobHandle job
+           pure $ maybe (Just job) (const Nothing) mcode
+  modify $ \env -> env { jobs = catMaybes js' }
+
 --------------------------------------------------------------------------------
 -- Utils
 --------------------------------------------------------------------------------
@@ -412,3 +422,6 @@ using f = f <$> get
 
 set :: Environment -> App ()
 set new = App $ const $ pure ((), new)
+
+modify :: (Environment -> Environment) -> App ()
+modify f = get >>= set . f
