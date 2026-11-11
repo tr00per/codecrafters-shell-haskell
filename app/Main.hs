@@ -1,18 +1,19 @@
 {-# LANGUAGE ViewPatterns #-}
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE InstanceSigs #-}
+{-# LANGUAGE RecordWildCards #-}
 module Main (main) where
 
 import Control.Arrow (first)
 import Control.Exception (bracket, try, IOException)
-import Control.Monad (when, void)
+import Control.Monad (when, void, forM_)
 import Data.Char (isSpace)
 import Data.List (groupBy, unfoldr, stripPrefix, find)
 -- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.Exit (ExitCode(..))
 import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
-import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid)
+import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid, getProcessExitCode)
 
 debug :: Show a => a -> a
 -- debug = traceShowId
@@ -242,14 +243,17 @@ action (Cmd _ "type" args) extras
   = let what = unwords args in
     if what `elem` builtins
     then wrap $ outLn extras $ what <> " is a shell builtin"
-    else external args failure (success what)
+    else withExternal args failure (success what)
   where
     failure cmd = errLn extras $ cmd <> ": not found"
     success what p = outLn extras (what <> " is " <> p) >> pure (Right ExitSuccess)
 action (Cmd _ "jobs" _) extras
-  = pure ExitSuccess
+  = do
+    js <- using jobs
+    forM_ (zip [0..] $ reverse js) $ \j -> lift $ listJob j >>= outLn extras
+    pure ExitSuccess
 action (Cmd bg exe args) extras
-  = external [exe] failure runner
+  = withExternal (exe:args) failure runner
   where
     failure cmd = errLn extras $ cmd <> ": command not found"
     runner _ = runExternal bg exe args extras
@@ -272,9 +276,9 @@ errLn :: [Runtime] -> String -> IO ()
 errLn (find runtimeStdErrRedireciton -> Just (StdErr mode path)) message = withFile path (redirModeToIoMode mode) (`hPutStrLn` message)
 errLn _                                                          message = putStrLn message
 
-external :: [String] -> (String -> IO ()) -> (FilePath -> IO HandleOrExit) -> App ExitCode
-external []      _ _ = wrap $ putStrLn ""
-external (cmd:_) f r = do
+withExternal :: [String] -> (String -> IO ()) -> (FilePath -> IO HandleOrExit) -> App ExitCode
+withExternal []              _ _ = wrap $ putStrLn ""
+withExternal cmdLine@(cmd:_) f r = do
   exe <- lift $ findExecutable cmd
   case exe of
     Nothing -> lift (f cmd) >> pure (ExitFailure 1)
@@ -288,8 +292,9 @@ external (cmd:_) f r = do
                                 let jobId = nextJob env
                                     jobIdPrefix pid = "[" <> show jobId <> "] " <> show pid
                                 lift $ putStrLn $ maybe "[TODO]" jobIdPrefix mpid
+                                let newJob = Job jobId handle (unwords cmdLine)
                                 set $ env { nextJob = succ jobId
-                                          , jobs = handle : jobs env
+                                          , jobs = newJob : jobs env
                                           }
                                 pure ExitSuccess
 
@@ -314,11 +319,24 @@ runExternal bg cmd args extras = do
 
 type HandleOrExit = Either ProcessHandle ExitCode
 
+listJob :: (Int, Job) -> IO String
+listJob (idx, Job{..}) = do
+  mcode <- getProcessExitCode jobHandle
+  pure $ unwords [ "[" <> show jobId <> "]" <> latest
+                 , maybe "Running                " (const "Done                   ") mcode
+                 , jobCmd <> maybe  " &" (const "") mcode
+                 ]
+  where
+    latest
+      | idx == 0  = "+ "
+      | idx == 1  = "- "
+      | otherwise = "  "
+
 --------------------------------------------------------------------------------
 -- Utils
 --------------------------------------------------------------------------------
 
-nullGuarded :: (a -> [a] -> App ExitCode) -> [a] -> App ExitCode
+nullGuarded :: Applicative m => (a -> [a] -> m ExitCode) -> [a] -> m ExitCode
 nullGuarded _ []     = pure ExitSuccess
 nullGuarded a (x:xs) = a x xs
 
@@ -336,12 +354,17 @@ replace from to [] = []
 -- Not to mention 'containers'...
 --------------------------------------------------------------------------------
 
-type Jobs = [ProcessHandle]
+data Job
+  = Job
+  { jobId :: Int
+  , jobHandle :: ProcessHandle
+  , jobCmd :: String
+  }
 
 data Environment
   = Environment
   { nextJob :: Int
-  , jobs :: Jobs
+  , jobs :: [Job]
   }
 
 newEnvironment :: Environment
