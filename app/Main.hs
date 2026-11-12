@@ -1,7 +1,7 @@
 {-# LANGUAGE ViewPatterns #-}
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE InstanceSigs #-}
-{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE NamedFieldPuns #-}
 module Main (main) where
 
 import Control.Arrow (first)
@@ -14,7 +14,7 @@ import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirector
 import System.Exit (ExitCode(..))
 import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
 import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid, getProcessExitCode)
-import Data.Maybe (catMaybes)
+import Data.Maybe (catMaybes, isJust)
 
 debug :: Show a => a -> a
 -- debug = traceShowId
@@ -25,6 +25,9 @@ main = void $ runApp loop newEnvironment
 
 loop :: App ()
 loop = do
+  listJobs False []
+  reapJobs
+
   lift $ putStr "$ "
   lift $ hFlush stdout
 
@@ -219,10 +222,12 @@ prepend c (Just (word, rest)) = Just ((c:) `on` word, rest)
 -- Execution
 --------------------------------------------------------------------------------
 
+type Extras = [Runtime]
+
 builtins :: [String]
 builtins = ["cd", "echo", "exit", "jobs", "pwd", "type"]
 
-action :: Runtime -> [Runtime] -> App ExitCode
+action :: Runtime -> Extras -> App ExitCode
 action (Cmd _ "exit" _) _
   = pure ExitSuccess
 action (Cmd _ "echo" args) extras
@@ -250,8 +255,7 @@ action (Cmd _ "type" args) extras
     success what p = outLn extras (what <> " is " <> p) >> pure (Right ExitSuccess)
 action (Cmd _ "jobs" _) extras
   = do
-    js <- using jobs
-    forM_ (reverse $ zip [0..] js) $ \j -> lift $ listJob j >>= outLn extras
+    listJobs True extras
     reapJobs
     pure ExitSuccess
 action (Cmd bg exe args) extras
@@ -260,7 +264,7 @@ action (Cmd bg exe args) extras
     failure cmd = errLn extras $ cmd <> ": command not found"
     runner _ = runExternal bg exe args extras
 
-ensureRedirectTargetsExist :: (Runtime -> [Runtime] -> App ExitCode) -> Runtime -> [Runtime] -> App ExitCode
+ensureRedirectTargetsExist :: (Runtime -> Extras -> App ExitCode) -> Runtime -> Extras -> App ExitCode
 ensureRedirectTargetsExist go cmd extras = do
   lift $ maybe skip touch $ find runtimeStdOutRedireciton extras
   lift $ maybe skip touch $ find runtimeStdErrRedireciton extras
@@ -270,11 +274,11 @@ ensureRedirectTargetsExist go cmd extras = do
     skip = pure ()
     touch = flip appendFile "" . rPath
 
-outLn :: [Runtime] -> String -> IO ()
+outLn :: Extras -> String -> IO ()
 outLn (find runtimeStdOutRedireciton -> Just (StdOut mode path)) message = withFile path (redirModeToIoMode mode) (`hPutStrLn` message)
 outLn _                                                          message = putStrLn message
 
-errLn :: [Runtime] -> String -> IO ()
+errLn :: Extras -> String -> IO ()
 errLn (find runtimeStdErrRedireciton -> Just (StdErr mode path)) message = withFile path (redirModeToIoMode mode) (`hPutStrLn` message)
 errLn _                                                          message = putStrLn message
 
@@ -300,7 +304,7 @@ withExternal cmdLine@(cmd:_) f r = do
                                           }
                                 pure ExitSuccess
 
-runExternal :: Bool -> String -> [String] -> [Runtime] -> IO HandleOrExit
+runExternal :: Bool -> String -> [String] -> Extras -> IO HandleOrExit
 runExternal bg cmd args extras = do
   let stdoutRedirect = find runtimeStdOutRedireciton extras
       stderrRedirect = find runtimeStdErrRedireciton extras
@@ -321,18 +325,25 @@ runExternal bg cmd args extras = do
 
 type HandleOrExit = Either ProcessHandle ExitCode
 
-listJob :: (Int, Job) -> IO String
-listJob (idx, Job{..}) = do
-  mcode <- getProcessExitCode jobHandle
+listJob :: Maybe ExitCode -> (Int, Job) -> IO String
+listJob mcode (idx, Job {jobId, jobCmd}) = do
   pure $ unwords [ "[" <> show jobId <> "]" <> latest
-                 , maybe "Running                " (const "Done                   ") mcode
+                 , statusLine mcode
                  , jobCmd <> maybe  " &" (const "") mcode
                  ]
   where
+    statusLine = maybe "Running                " (const "Done                   ")
     latest
       | idx == 0  = "+ "
       | idx == 1  = "- "
       | otherwise = "  "
+
+listJobs :: Bool -> Extras -> App ()
+listJobs showAll extras = do
+  js <- using jobs
+  forM_ (reverse $ zip [0..] js) $ \j -> lift $ do
+    mcode <- getProcessExitCode $ jobHandle $ snd j
+    when (showAll || isJust mcode) $ listJob mcode j >>= outLn extras
 
 reapJobs :: App ()
 reapJobs = do
