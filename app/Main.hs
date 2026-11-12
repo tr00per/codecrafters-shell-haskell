@@ -8,13 +8,14 @@ import Control.Arrow (first)
 import Control.Exception (bracket, try, IOException)
 import Control.Monad (when, void, forM_, forM)
 import Data.Char (isSpace)
-import Data.List (groupBy, unfoldr, stripPrefix, find)
+import Data.Function (on)
+import Data.List (groupBy, unfoldr, stripPrefix, find, maximumBy)
+import Data.Maybe (catMaybes, isJust)
 -- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.Exit (ExitCode(..))
 import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
 import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid, getProcessExitCode)
-import Data.Maybe (catMaybes, isJust)
 
 debug :: Show a => a -> a
 -- debug = traceShowId
@@ -103,14 +104,14 @@ unToken StdOutRedir{}    = "[stdout redir]"
 unToken StdErrRedir{}    = "[stderr redir]"
 unToken SendToBg{}       = "[&]"
 
-on :: (String -> String) -> Token -> Token
-on _ x@Space{}        = x
-on f (Plain x)        = Plain $ f x
-on f (SingleQuoted x) = SingleQuoted $ f x
-on f (DoubleQuoted x) = DoubleQuoted $ f x
-on f x@StdOutRedir{}  = x
-on f x@StdErrRedir{}  = x
-on _ x@SendToBg{}     = x
+over :: (String -> String) -> Token -> Token
+over _ x@Space{}        = x
+over f (Plain x)        = Plain $ f x
+over f (SingleQuoted x) = SingleQuoted $ f x
+over f (DoubleQuoted x) = DoubleQuoted $ f x
+over f x@StdOutRedir{}  = x
+over f x@StdErrRedir{}  = x
+over _ x@SendToBg{}     = x
 
 --------------------------------------------------------------------------------
 -- Parsing
@@ -216,7 +217,7 @@ skipFirstIf check whole@(c:rest)
 
 prepend :: Char -> Maybe (Token, String) -> Maybe (Token, String)
 prepend c Nothing             = Just (Plain $ c:"", "")
-prepend c (Just (word, rest)) = Just ((c:) `on` word, rest)
+prepend c (Just (word, rest)) = Just ((c:) `over` word, rest)
 
 --------------------------------------------------------------------------------
 -- Execution
@@ -294,14 +295,12 @@ withExternal cmdLine@(cmd:_) f r = do
                  Right code  -> pure code
                  Left handle -> do
                                 mpid <- lift $ getPid handle
-                                env <- get
-                                let jobId = nextJob env
-                                    jobIdPrefix pid = "[" <> show jobId <> "] " <> show pid
+                                jobId <- nextJob
+                                let jobIdPrefix pid = "[" <> show jobId <> "] " <> show pid
                                 lift $ putStrLn $ maybe "[TODO]" jobIdPrefix mpid
                                 let newJob = Job jobId handle (unwords cmdLine)
-                                set $ env { nextJob = succ jobId
-                                          , jobs = newJob : jobs env
-                                          }
+                                modify $ \env -> env { jobs = newJob : jobs env
+                                                     }
                                 pure ExitSuccess
 
 runExternal :: Bool -> String -> [String] -> Extras -> IO HandleOrExit
@@ -337,6 +336,14 @@ listJob mcode (idx, Job {jobId, jobCmd}) = do
       | idx == 0  = "+ "
       | idx == 1  = "- "
       | otherwise = "  "
+
+nextJob :: App Int
+nextJob = do
+  js <- using jobs
+  pure $ 1 + maxOrDefault js
+  where
+    maxOrDefault [] = 0
+    maxOrDefault xs = maximum $ map jobId xs
 
 listJobs :: Bool -> Extras -> App ()
 listJobs showAll extras = do
@@ -384,15 +391,13 @@ data Job
 
 data Environment
   = Environment
-  { nextJob :: Int
-  , jobs :: [Job]
+  { jobs :: [Job]
   }
 
 newEnvironment :: Environment
 newEnvironment
   = Environment
-  { nextJob = 1
-  , jobs = []
+  { jobs = []
   }
 
 newtype App a = App { runApp :: Environment -> IO (a, Environment) }
