@@ -63,7 +63,7 @@ readkey = do
   case ch of
     '\r'   -> pure KeyNewLine
     '\n'   -> pure KeyNewLine
-    '\t'   -> pure KeyTab <- run completions here
+    '\t'   -> pure KeyTab -- run completions here
     '\NUL' -> pure KeyEOF
     '\EOT' -> pure KeyEOF
     char   -> hPutChar stdout char >> hFlush stdout >> pure (KeyChar char)
