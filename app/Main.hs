@@ -8,6 +8,7 @@ import System.IO (hFlush, stdout)
 
 import Execution (action, ensureRedirectTargetsExist, listJobs, reapJobs)
 import Parsing (parseInput)
+import Readline (readline)
 import Types (App(runApp), Environment(lastCode), modify, newEnvironment, lift)
 import Utils (nullGuarded)
 
@@ -22,7 +23,7 @@ loop = do
   lift $ putStr "$ "
   lift $ hFlush stdout
 
-  userInput <- lift getLine
+  userInput <- lift readline
   ec <- nullGuarded (ensureRedirectTargetsExist action) $ parseInput userInput
   modify $ \env -> env { lastCode = ec }
 
