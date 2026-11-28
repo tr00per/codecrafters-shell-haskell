@@ -1,20 +1,12 @@
+{-# OPTIONS -Wall -Werror #-}
 {-# LANGUAGE TupleSections #-}
 module Parsing
 ( parseInput
 ) where
 
-import Control.Arrow (first)
-import Control.Exception (bracket, try, IOException)
-import Control.Monad (when, void, forM_, forM)
 import Data.Char (isSpace)
-import Data.Function (on)
-import Data.List (groupBy, unfoldr, stripPrefix, find, maximumBy)
-import Data.Maybe (catMaybes, isJust)
+import Data.List (groupBy, unfoldr)
 -- import Debug.Trace (traceShowId)
-import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
-import System.Exit (ExitCode(..))
-import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
-import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid, getProcessExitCode)
 
 import Types
 import Utils (replace)

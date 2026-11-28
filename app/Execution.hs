@@ -1,3 +1,4 @@
+{-# OPTIONS -Wall -Werror -fmax-pmcheck-models=100 #-}
 {-# LANGUAGE ViewPatterns #-}
 {-# LANGUAGE NamedFieldPuns #-}
 module Execution
@@ -7,18 +8,14 @@ module Execution
 , reapJobs
 ) where
 
-import Control.Arrow (first)
-import Control.Exception (bracket, try, IOException)
-import Control.Monad (when, void, forM_, forM)
-import Data.Char (isSpace)
-import Data.Function (on)
-import Data.List (groupBy, unfoldr, stripPrefix, find, maximumBy)
+import Control.Monad (when, forM_, forM)
+import Data.List (find)
 import Data.Maybe (catMaybes, isJust)
 -- import Debug.Trace (traceShowId)
 import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
 import System.Exit (ExitCode(..))
-import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
-import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid, getProcessExitCode)
+import System.IO (withFile, hPutStrLn)
+import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, getProcessExitCode)
 
 import Types
 
@@ -36,6 +33,10 @@ builtins :: [String]
 builtins = ["cd", "echo", "exit", "jobs", "pwd", "type"]
 
 action :: Runtime -> Extras -> App ExitCode
+action StdOut{} _
+  = error "Invalid runtime found - expected a command, found StdOut"
+action StdErr{} _
+  = error "Invalid runtime found - expected a command, found StdErr"
 action (Cmd _ "exit" _) _
   = pure ExitSuccess
 action (Cmd _ "echo" args) extras
@@ -94,7 +95,7 @@ withExternal :: [String] -> (String -> IO ()) -> (FilePath -> IO HandleOrExit) -
 withExternal []              _ _ = wrap $ putStrLn ""
 withExternal cmdLine@(cmd:_) f r = do
   exe <- lift $ findExecutable cmd
-  case exe of
+  case debug exe of
     Nothing -> lift (f cmd) >> pure (ExitFailure 1)
     Just p  -> do
                result <- lift $ r p
@@ -119,8 +120,8 @@ runExternal bg cmd args extras = do
   where
     run :: ((StdStream -> IO HandleOrExit) -> IO HandleOrExit) -> ((StdStream -> IO HandleOrExit) -> IO HandleOrExit) -> IO HandleOrExit
     run out err
-      = out $ \stdout -> err $ \stderr -> do
-          (_,_,_,ph) <- createProcess_ ("runExternal: " <> cmd) (proc cmd args) { std_out = stdout, std_err = stderr, delegate_ctlc = True }
+      = out $ \stdout' -> err $ \stderr' -> do
+          (_,_,_,ph) <- createProcess_ ("runExternal: " <> cmd) (proc cmd args) { std_out = stdout', std_err = stderr', delegate_ctlc = True }
           if bg
             then pure $ Left ph
             else Right <$> waitForProcess ph

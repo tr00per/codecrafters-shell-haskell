@@ -1,18 +1,13 @@
+{-# OPTIONS -Wall -Werror #-}
 {-# LANGUAGE TupleSections #-}
 {-# LANGUAGE InstanceSigs #-}
 module Types where
 
 import Control.Arrow (first)
-import Control.Exception (bracket, try, IOException)
-import Control.Monad (when, void, forM_, forM)
-import Data.Char (isSpace)
-import Data.Function (on)
-import Data.List (groupBy, unfoldr, stripPrefix, find, maximumBy)
-import Data.Maybe (catMaybes, isJust)
-import System.Directory (findExecutable, getCurrentDirectory, setCurrentDirectory, doesDirectoryExist, getHomeDirectory)
+import Control.Exception (try, IOException)
 import System.Exit (ExitCode(..))
-import System.IO (IOMode(WriteMode, AppendMode), hFlush, stdout, withFile, hPutStrLn, Handle)
-import System.Process (proc, CreateProcess(delegate_ctlc, std_out, std_err), createProcess_, waitForProcess, StdStream (Inherit, UseHandle), getPid, ProcessHandle, Pid, getProcessExitCode)
+import System.IO (IOMode (WriteMode, AppendMode))
+import System.Process (ProcessHandle)
 
 --------------------------------------------------------------------------------
 -- Syntax
@@ -86,8 +81,8 @@ over _ x@Space{}        = x
 over f (Plain x)        = Plain $ f x
 over f (SingleQuoted x) = SingleQuoted $ f x
 over f (DoubleQuoted x) = DoubleQuoted $ f x
-over f x@StdOutRedir{}  = x
-over f x@StdErrRedir{}  = x
+over _ x@StdOutRedir{}  = x
+over _ x@StdErrRedir{}  = x
 over _ x@SendToBg{}     = x
 
 --------------------------------------------------------------------------------
@@ -104,12 +99,14 @@ data Job
 data Environment
   = Environment
   { jobs :: [Job]
+  , lastCode :: ExitCode
   }
 
 newEnvironment :: Environment
 newEnvironment
   = Environment
   { jobs = []
+  , lastCode = ExitSuccess
   }
 
 --------------------------------------------------------------------------------
